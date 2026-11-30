@@ -624,12 +624,15 @@ function getStoredBlessings() {
     if (!Array.isArray(list)) return [];
     // Filter out previous dummy items if any were cached during development
     const dummyNames = [
-      'Dr. Gelli Sreenivasulu & Vidyavathi',
-      'Nagella Vedavathi & Ramanjineyulu',
-      'Kalyan & Family',
-      'Suresh Kumar & Family'
+      'test guest',
+      'test',
+      'test user',
+      'dr. gelli sreenivasulu & vidyavathi',
+      'nagella vedavathi & ramanjineyulu',
+      'kalyan & family',
+      'suresh kumar & family'
     ];
-    return list.filter(item => item && item.name && !dummyNames.includes(item.name.trim()));
+    return list.filter(item => item && item.name && !dummyNames.includes(item.name.trim().toLowerCase()));
   } catch (err) {
     console.error('Error reading stored blessings:', err);
     return [];
@@ -908,14 +911,20 @@ async function fetchRemoteBlessings() {
 
     const data = await res.json();
     if (Array.isArray(data)) {
-      remoteBlessingsCache = data.map(item => ({
-        id: item.id,
-        name: (item.name || 'Well Wisher').trim(),
-        relation: (item.city || 'Well Wisher').trim(),
-        message: cleanBlessingMessage(item.message),
-        time: formatBlessingTimestamp(item.created_at),
-        createdAt: item.created_at
-      }));
+      const ignoredTestNames = ['test guest', 'test', 'test user', 'tester'];
+      remoteBlessingsCache = data
+        .filter(item => {
+          const name = (item.name || '').trim().toLowerCase();
+          return name && !ignoredTestNames.includes(name);
+        })
+        .map(item => ({
+          id: item.id,
+          name: (item.name || 'Well Wisher').trim(),
+          relation: (item.city || 'Well Wisher').trim(),
+          message: cleanBlessingMessage(item.message),
+          time: formatBlessingTimestamp(item.created_at),
+          createdAt: item.created_at
+        }));
 
       // Cache locally as fallback in case of future network interruption
       try {
