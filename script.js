@@ -586,15 +586,34 @@ function initEventCardsScrollTrigger() {
 
 /* ==========================================================================
    7. SACRED BLESSINGS SYSTEM & PUBLIC BLESSINGS WALL (REPLACED RSVP)
-   Guests shower their warm wishes & blessings which display publicly!
+   Guests shower their warm wishes & blessings which synchronize across ALL devices!
    ========================================================================== */
+
+// SUPABASE REALTIME CLOUD BLESSINGS SYNCHRONIZATION
+const SUPABASE_CONFIG = {
+  url: 'https://ekmobqyfwzyoqkpwihun.supabase.co',
+  key: 'sb_publishable_48RlgrD2RirZ85gyRJzsTA_kdNillw3',
+  tag: '[gurupreetham-niharika]'
+};
 
 // Only real user-submitted blessings are displayed (dummy data removed)
 const DEFAULT_BLESSINGS = [];
 
+let remoteBlessingsCache = [];
+
 function initBlessingsSystem() {
   renderBlessingsFeed();
   fetchRemoteBlessings();
+
+  // Auto-refresh feed every 15 seconds to sync new blessings live across all active devices
+  setInterval(fetchRemoteBlessings, 15000);
+
+  // Refresh immediately when returning to or focusing the tab
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      fetchRemoteBlessings();
+    }
+  });
 }
 
 function getStoredBlessings() {
@@ -627,24 +646,63 @@ function saveStoredBlessing(blessing) {
   }
 }
 
-let remoteBlessingsCache = [];
+function cleanBlessingMessage(msg) {
+  if (!msg) return '';
+  return msg
+    .replace(/^\[gurupreetham-niharika\]\s*/i, '')
+    .replace(/\[gurupreetham-niharika\]/gi, '')
+    .trim();
+}
+
+function formatBlessingTimestamp(isoString) {
+  if (!isoString) return 'Recently';
+  try {
+    const date = new Date(isoString);
+    if (isNaN(date.getTime())) return 'Recently';
+
+    const now = new Date();
+    const diffMs = now.getTime() - date.getTime();
+    const diffMins = Math.floor(diffMs / (1000 * 60));
+    const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
+    const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+
+    if (diffMins < 1) return 'Just now';
+    if (diffMins < 60) return `${diffMins}m ago`;
+    if (diffHours < 24) return `${diffHours}h ago`;
+    if (diffDays === 1) return 'Yesterday';
+    if (diffDays < 7) return `${diffDays}d ago`;
+
+    return date.toLocaleDateString('en-IN', {
+      day: 'numeric',
+      month: 'short'
+    });
+  } catch (e) {
+    return 'Recently';
+  }
+}
 
 function renderBlessingsFeed() {
   const container = document.getElementById('blessingsFeed');
   if (!container) return;
 
   const localBlessings = getStoredBlessings();
-  
-  // Combine: Local newly submitted blessings + Remote blessings (if any)
+
+  // Combine: Local newly submitted blessings + Remote Supabase cloud blessings
   const seen = new Set();
   const allBlessings = [];
 
   [...localBlessings, ...remoteBlessingsCache, ...DEFAULT_BLESSINGS].forEach(item => {
     if (!item || !item.name || !item.message) return;
-    const key = `${(item.name || '').trim().toLowerCase()}_${(item.message || '').trim().toLowerCase()}`;
+    const cleanMsg = cleanBlessingMessage(item.message);
+    if (!cleanMsg) return;
+
+    const key = `${(item.name || '').trim().toLowerCase()}_${cleanMsg.toLowerCase()}`;
     if (!seen.has(key)) {
       seen.add(key);
-      allBlessings.push(item);
+      allBlessings.push({
+        ...item,
+        message: cleanMsg
+      });
     }
   });
 
@@ -700,13 +758,14 @@ function escapeHtml(text) {
     .replace(/'/g, '&#039;');
 }
 
-function handleBlessingSubmit(e) {
+async function handleBlessingSubmit(e) {
   e.preventDefault();
 
   const nameInput = document.getElementById('blessing-name');
   const relationInput = document.getElementById('blessing-relation');
   const phoneInput = document.getElementById('blessing-phone');
   const messageInput = document.getElementById('blessing-message');
+  const submitBtn = document.getElementById('btn-submit-blessing');
 
   const name = nameInput ? nameInput.value.trim() : '';
   const relation = relationInput ? relationInput.value.trim() : '';
@@ -718,8 +777,16 @@ function handleBlessingSubmit(e) {
     return;
   }
 
+  // Visual button state
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = `<span>Sending Blessings...</span> <i data-lucide="loader-2" class="spin-icon"></i>`;
+    if (window.lucide) window.lucide.createIcons();
+  }
+
+  const localId = 'local-' + Date.now();
   const newBlessing = {
-    id: Date.now(),
+    id: localId,
     name,
     relation: relation || 'Well Wisher',
     phone,
@@ -728,10 +795,63 @@ function handleBlessingSubmit(e) {
     isNew: true
   };
 
-  // Save to local storage
+  // 1. Optimistic immediate local storage & feed update
   saveStoredBlessing(newBlessing);
+  renderBlessingsFeed();
 
-  // Sync to Google Sheet Webhook if configured
+  // 2. Show Success Banner
+  const form = document.getElementById('blessing-form');
+  const banner = document.getElementById('blessing-success-banner');
+  const successName = document.getElementById('blessing-success-name');
+
+  if (successName) successName.textContent = name;
+  if (form) form.classList.add('hidden');
+  if (banner) banner.classList.remove('hidden');
+
+  // Reset button state
+  if (submitBtn) {
+    submitBtn.disabled = false;
+    submitBtn.innerHTML = `<span>Send Blessings</span> <i data-lucide="send"></i>`;
+  }
+
+  // Trigger celebration & Toast
+  fireConfetti();
+  showToast('🌸 Thank you! Your warm blessing is posted on the wall.');
+
+  // Smooth scroll down slightly towards the blessings wall
+  const wall = document.getElementById('public-blessings-wall');
+  if (wall) {
+    setTimeout(() => {
+      wall.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 400);
+  }
+
+  // 3. Cloud Database Sync (Supabase) - Makes blessings instantly visible to ALL people everywhere
+  try {
+    const taggedMessage = `${SUPABASE_CONFIG.tag} ${message}`;
+    const sbRes = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/blessings`, {
+      method: 'POST',
+      headers: {
+        'apikey': SUPABASE_CONFIG.key,
+        'Authorization': `Bearer ${SUPABASE_CONFIG.key}`,
+        'Content-Type': 'application/json',
+        'Prefer': 'return=representation'
+      },
+      body: JSON.stringify({
+        name,
+        city: relation || 'Well Wisher',
+        message: taggedMessage
+      })
+    });
+
+    if (sbRes.ok) {
+      setTimeout(fetchRemoteBlessings, 500);
+    }
+  } catch (sbErr) {
+    console.warn('Supabase cloud sync notice:', sbErr);
+  }
+
+  // 4. Background sync to Google Sheet Webhook for spreadsheet records
   if (GOOGLE_SHEET_WEBHOOK_URL) {
     try {
       fetch(GOOGLE_SHEET_WEBHOOK_URL, {
@@ -757,30 +877,6 @@ function handleBlessingSubmit(e) {
       console.warn('Google Sheets sync notice:', sheetErr);
     }
   }
-
-  // Update UI: Render Wall immediately with new item at top
-  renderBlessingsFeed();
-
-  // Show Success Banner
-  const form = document.getElementById('blessing-form');
-  const banner = document.getElementById('blessing-success-banner');
-  const successName = document.getElementById('blessing-success-name');
-
-  if (successName) successName.textContent = name;
-  if (form) form.classList.add('hidden');
-  if (banner) banner.classList.remove('hidden');
-
-  // Trigger celebration & Toast
-  fireConfetti();
-  showToast('🌸 Thank you! Your warm blessing is posted on the wall.');
-
-  // Smooth scroll down slightly towards the blessings wall
-  const wall = document.getElementById('public-blessings-wall');
-  if (wall) {
-    setTimeout(() => {
-      wall.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }, 400);
-  }
 }
 
 function resetBlessingForm() {
@@ -793,22 +889,51 @@ function resetBlessingForm() {
   if (banner) banner.classList.add('hidden');
 }
 
-// Attempts to fetch any blessings already recorded in Google Sheet
-function fetchRemoteBlessings() {
-  if (!GOOGLE_SHEET_WEBHOOK_URL) return;
+// Fetches live blessings from Supabase cloud database to synchronize across all users
+async function fetchRemoteBlessings() {
+  try {
+    const url = `${SUPABASE_CONFIG.url}/rest/v1/blessings?message=like.*%5Bgurupreetham-niharika%5D*&order=created_at.desc&limit=100`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        'apikey': SUPABASE_CONFIG.key,
+        'Authorization': `Bearer ${SUPABASE_CONFIG.key}`,
+        'Content-Type': 'application/json'
+      }
+    });
 
-  const url = `${GOOGLE_SHEET_WEBHOOK_URL}${GOOGLE_SHEET_WEBHOOK_URL.includes('?') ? '&' : '?'}action=blessings`;
-  fetch(url)
-    .then(res => res.json())
-    .then(data => {
-      if (data && data.status === 'success' && Array.isArray(data.blessings) && data.blessings.length > 0) {
-        remoteBlessingsCache = data.blessings;
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+    if (Array.isArray(data)) {
+      remoteBlessingsCache = data.map(item => ({
+        id: item.id,
+        name: (item.name || 'Well Wisher').trim(),
+        relation: (item.city || 'Well Wisher').trim(),
+        message: cleanBlessingMessage(item.message),
+        time: formatBlessingTimestamp(item.created_at),
+        createdAt: item.created_at
+      }));
+
+      // Cache locally as fallback in case of future network interruption
+      try {
+        localStorage.setItem('gurupreetham_niharika_remote_cache', JSON.stringify(remoteBlessingsCache));
+      } catch (_) {}
+
+      renderBlessingsFeed();
+    }
+  } catch (err) {
+    console.warn('Supabase fetch notice, falling back to local/cached blessings:', err);
+    try {
+      const cached = localStorage.getItem('gurupreetham_niharika_remote_cache');
+      if (cached) {
+        remoteBlessingsCache = JSON.parse(cached);
         renderBlessingsFeed();
       }
-    })
-    .catch(err => {
-      console.log('Blessings feed local mode active');
-    });
+    } catch (_) {}
+  }
 }
 
 /* ==========================================================================
